@@ -230,25 +230,3 @@ At 60–100+ employees and 20+ brands:
 3. **Automated Email/Slack Webhook Alerts** when a published roster incurs a new coverage gap due to emergency unplanned leave.
 
 ---
-
-## 14. Submission Email Template
-
-**To:** `ozair.shaikh@datastraw.in`, `aryan.jaiswal@datastraw.in`  
-**CC:** `talent@datastraw`  
-**Subject:** `Smart Roster Management System Assignment - [Your Full Name]`
-
-```text
-Hi Ozair and Aryan,
-
-Please find my submission for the DataStraw Tech Internship Assignment (Smart Roster Management System):
-
-- Application URL: [YOUR_DEPLOYED_VERCEL_URL]
-- GitHub Repository: [YOUR_GITHUB_REPOSITORY_URL]
-- LinkedIn Profile: [YOUR_LINKEDIN_PROFILE_URL]
-
-Approach Note:
-I modeled employees, pods, brands, processes, and client-specific working calendars in a normalized relational PostgreSQL/SQLAlchemy schema that decouples brand operating rules from individual employee weekly offs and leaves. A deterministic scarcity-first Python scheduling engine enforces mandatory availability and coverage constraints prior to soft preferences, while a dedicated conflict detector and partial regeneration service handle mid-month unavailability changes without disturbing unaffected schedules.
-
-Best regards,
-[Your Full Name]
-```
