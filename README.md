@@ -170,3 +170,53 @@ The test suite (`backend/tests/test_smart_roster.py`) covers RBAC permissions, C
 1. Import the repository into Vercel with **Root Directory** set to `frontend`.
 2. Add the environment variable `VITE_API_BASE_URL=https://<your-render-service>.onrender.com/api`.
 3. Deploy (`frontend/vercel.json` handles client-side SPA routing).
+
+---
+
+## Engineering Design & Architecture Q&A
+
+### 1. How did you model employees, brands, processes, pods, and their relationships?
+I modeled everything as clean relational tables in SQLAlchemy/PostgreSQL rather than storing lists or comma-separated IDs inside text columns:
+- **Pods & Employees**: Each `Pod` has many `Employee` records, and `Pod.pod_lead_id` points back to the `Employee` leading that pod.
+- **Brands & Processes (`BrandProcess`)**: A brand and a process have a many-to-many relationship through `BrandProcess`. Putting `calendar_type` and `min_staff_required` on `BrandProcess` (instead of only on `Brand`) is key—it lets one brand run Customer Support 365 days a year while keeping Retention closed on Sundays.
+- **Resource Allocation (`EmployeeAssignment`)**: This table connects `(employee_id, brand_id, process_id)` with an `assignment_role` (`PRIMARY`, `SECONDARY`, or `BACKUP`), `workload_percentage`, and `start_date`/`end_date`. Because it sits at the intersection of all three entities, one person can manage multiple brands or processes, and multiple people can share the same process without touching any code.
+
+### 2. How does your system generate a roster and determine whether it satisfies the required constraints?
+The scheduling engine (`simulate_roster()` in `backend/app/services/scheduler.py`) walks through every day of the chosen month step by step:
+1. **Separate client demand from staff availability**: First, it checks each brand-process calendar (`365_DAYS`, `DAILY_EXCEPT_HOLIDAYS`, or `SUNDAYS_AND_HOLIDAYS_OFF`), public holidays, and any special-day overrides to see which shifts actually need coverage on that date. Separately, it checks each employee's approved leaves, comp-offs, availability overrides, and weekly off.
+2. **Schedule the hardest-to-fill slots first**: On each day, requirements with the fewest available eligible employees are filled first (a scarcity-first / Minimum Remaining Values approach). This prevents flexible multi-brand specialists from getting consumed early and leaving single-person accounts uncovered.
+3. **Validate the final output**: A separate validator (`validate_roster()` in `backend/app/services/conflict_detector.py`) checks every saved entry against 9 rules (leave overlaps, weekly-off violations, insufficient staffing, capacity limits, calendar mismatches, and soft preferences). A roster is only considered fully valid when `mandatory_conflicts_count == 0`.
+
+### 3. How did you handle the difference between single-resource brands and brands with multiple employees?
+They both use the exact same database schema and scheduling pipeline—there is no hardcoded `if single_brand` branching:
+- For **single-resource brands** (8 out of 10 brands in `seed.py`), one `PRIMARY` employee holds assignments for every process on that brand (with optional `BACKUP` staff on some accounts). Because that brand-process has very few eligible candidates, scarcity-first ordering automatically prioritizes it.
+- For **multi-employee brands** (like `LuxeGlow Beauty` and `NovaTech Audio`), 3 employees either divide different processes or share the same process (e.g., `CS` needing 2 people on weekdays and 1 on Sundays). The scheduler rotates shifts and Sunday duties across the shared pool to keep workloads balanced.
+
+### 4. What happens when an employee manages all processes for a brand but is unavailable on a required working day?
+The engine never hides the problem by forcing an unavailable employee onto the shift:
+1. It respects the employee's approved leave, comp-off, or weekly off as a hard block.
+2. It searches for an eligible `BACKUP` or cross-trained employee (from the same brand or the same process pool) who is available that day and under their daily brand limit.
+3. If a backup exists (for example, `AuraSkin Botanicals`), the replacement is either scheduled or suggested for one-click assignment.
+4. If no backup exists (for example, `Kinetix Fuel` when its sole specialist is on leave or weekly off), the system still generates the rest of the roster cleanly, flags a `CRITICAL` `NO_AVAILABLE_EMPLOYEE` conflict explaining which brand, processes, and dates are uncovered, and leaves it visible for the operations manager to resolve.
+
+### 5. How does your system handle conflicting requirements or insufficient staffing?
+The system draws a strict line between **mandatory constraints** (`is_mandatory=True`: approved leaves, weekly offs, minimum staffing gaps, ineligible assignments, overloaded daily brand limits) and **soft preferences** (`is_mandatory=False`: preferred working days, consecutive day limits, avoiding holidays, or pending leave warnings).
+- Mandatory constraints are never broken to satisfy a preference.
+- When staffing is short, the engine produces a valid partial roster for all satisfiable slots and records structured `SchedulingConflict` items with severity, root cause, and suggested replacements.
+- The approval workflow blocks standard approval while any mandatory conflict remains open, ensuring an invalid or understaffed roster is never approved by accident.
+
+### 6. Which parts of the process did you automate, and which did you leave under human control? Why?
+- **Automated**: Evaluating brand calendars and holidays, checking employee availability, allocating 30+ staff across 31 days without human math mistakes, running 9-point conflict checks, ranking backup candidates, partially regenerating affected date ranges, and recording audit history.
+- **Kept under human control**: Approving or rejecting leave requests, making manual shift overrides (with live pre-save conflict warnings), deciding how to handle unresolved coverage gaps (assigning cross-brand backup vs. acknowledging a gap), Pod Lead review sign-offs, and final roster publication. Operational trade-offs—like asking someone to swap a weekly off or notifying a client—need human judgment, while the engine handles the heavy validation.
+
+### 7. If the company doubled its team and brand count, what would you change about your solution?
+With 60–100+ employees and 20+ brands:
+1. **Upgrade the solver to Google OR-Tools CP-SAT**: Our greedy scarcity-first heuristic is fast and transparent at 30–40 staff, but a constraint programming solver would guarantee globally optimal fairness and minimal Sunday/holiday imbalance across a larger constraint graph.
+2. **Move heavy jobs to background workers**: Roster generation and Excel workbook exports should run asynchronously (e.g., Celery + Redis or background tasks) with progress polling/WebSockets so API requests stay instant.
+3. **Scale the UI & queries**: Paginate or filter the monthly matrix by Pod by default and add composite PostgreSQL indexing/partitioning on `roster_assignments(roster_id, roster_date)`.
+
+### 8. If you had one additional week to work on this, what would you improve first?
+1. **Google OR-Tools CP-SAT integration** with configurable fairness weights and automated shift-swap recommendations.
+2. **Drag-and-drop cell editing** directly inside the monthly matrix with real-time impact badges as you hover over target employees.
+3. **Automated email/Slack notifications** whenever a newly approved leave creates a coverage gap on an already-published roster.
+
